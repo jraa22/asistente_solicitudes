@@ -2,3 +2,5 @@
 salidas/
 __pycache__/
 *.pyc
+# Modelos necesarios para ejecutar la app desplegada
+!app/salidas/
