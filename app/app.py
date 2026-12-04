@@ -57,6 +57,20 @@ if "session_id" not in st.session_state:
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
+
+@st.cache_data(show_spinner=False)
+def _tickets_demo():
+    """Tickets simulados de la base de conocimiento (5 de demostracion + muestra de los generados)."""
+    import pandas as pd
+    from base_conocimiento import cargar_base
+    base = cargar_base()
+    ids = sorted(i for i in base if i < 49000) + sorted(i for i in base if i >= 49000)[:10]
+    filas = [{"ID": i, "Tipo": base[i]["tipo"], "Estado": base[i]["estado"],
+              "Solicitante": base[i]["solicitante"]} for i in ids]
+    generados = [i for i in base if i >= 49000]
+    rango = (min(generados), max(generados)) if generados else None
+    return pd.DataFrame(filas), len(base), rango
+
 # ---------------------------------------------------------------------------
 # Barra lateral
 # ---------------------------------------------------------------------------
@@ -74,6 +88,21 @@ with st.sidebar:
 - ⚡ ETL, sábanas, incidencias, accesos
 - 🖼️ Análisis de capturas de pantalla
     """)
+    st.divider()
+
+    st.markdown("### 🎫 Tickets de prueba")
+    try:
+        df_demo, total, rango = _tickets_demo()
+        st.caption(
+            f"La app usa {total} tickets simulados (no datos productivos). "
+            + (f"IDs válidos: 48120, 48213, 48250, 48301, 48333 y del {rango[0]} al {rango[1]}." if rango else "")
+        )
+        with st.expander("Ver ejemplos", expanded=False):
+            st.dataframe(df_demo, hide_index=True, use_container_width=True)
+            st.caption("Prueba: 'estatus 48213', 'comentarios 48333' o "
+                       "'mi correo es maria.lopez@empresa.com'.")
+    except Exception as exc:
+        st.caption(f"No se pudo cargar la lista de tickets: {exc}")
     st.divider()
 
     st.markdown("### 📎 Adjuntar imagen")
