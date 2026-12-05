@@ -5,8 +5,9 @@ Asistente inteligente que orienta a los usuarios sobre las solicitudes que levan
 | Etapa | Contenido |
 | --- | --- |
 | Avance 1 | Chatbot basado en reglas (Python + NLTK) |
-| **Avance 2 (actual)** | Clasificador de intenciones con PLN (TF-IDF + SVM), clasificador de capturas de pantalla con CNN (EfficientNet-B0, transferencia de aprendizaje) y asistente multimodal texto + imagen |
-| Siguiente | Integración con la API de Azure DevOps y despliegue web (Databricks App) |
+| Avance 2 | Clasificador de intenciones con PLN (TF-IDF + SVM), clasificador de capturas de pantalla con CNN (EfficientNet-B0, transferencia de aprendizaje) y asistente multimodal texto + imagen |
+| **Proyecto Final (actual)** | Agente híbrido (capa reactiva + deliberativa), API REST con Flask e interfaz web de chat con Streamlit desplegada como Databricks App (`asistente-adatos`) — carpeta `app/` |
+| Siguiente | Integración con la API de Azure DevOps |
 
 ## Problema
 
@@ -40,7 +41,15 @@ Al enviar el formulario, el usuario no recibe el ID de su solicitud ni puede con
 ├── ejecutar_avance2             # Notebook de Databricks que ejecuta todo el proceso
 ├── requirements.txt
 ├── README.md
-└── salidas/                     # Se genera al ejecutar (modelos, métricas, matrices, imágenes)
+├── salidas/                     # Se genera al ejecutar (modelos, métricas, matrices, imágenes)
+└── app/                         # Proyecto Final: código de la Databricks App
+    ├── app.yaml                 # Comando de arranque de la app (streamlit run app.py)
+    ├── requirements.txt         # Dependencias de la app (streamlit==1.45.1, flask, torch, ...)
+    ├── app.py                   # Interfaz web de chat (Streamlit, estilo Genie One)
+    ├── api.py                   # API REST (Flask, puerto 5001) que expone al agente
+    ├── agente.py                # Agente híbrido: capa reactiva + deliberativa, sesiones y métricas
+    ├── *.py                     # Copia de los módulos v1/v2 que usa el agente
+    └── salidas/                 # Modelos entrenados incluidos para el despliegue
 ```
 
 ## Requisitos
@@ -160,6 +169,54 @@ La carpeta `salidas/` no se sube a GitHub (está en `.gitignore`); se regenera c
 
 Abre el notebook `ejecutar_avance2` en la carpeta del proyecto y ejecuta todas las celdas en orden. La primera celda instala las dependencias con `%pip` y la segunda reinicia Python; repítelas en cada sesión nueva. Los archivos `.py` no tienen panel de dependencias, por eso se ejecutan desde el notebook.
 
+## Databricks App (Proyecto Final)
+
+La carpeta `app/` contiene la aplicación web desplegada como Databricks App **`asistente-adatos`**.
+
+### Arquitectura
+
+```
+Usuario ──► Streamlit (app.py) ──HTTP──► API Flask (api.py, :5001) ──► AgenteHibrido (agente.py)
+                                                                        ├─ Capa reactiva (saludos, ayuda, ID solo)
+                                                                        └─ Capa deliberativa
+                                                                           ├─ Clasificador de intenciones (SVM + TF-IDF)
+                                                                           ├─ Clasificador visual (EfficientNet-B0)
+                                                                           └─ Gestor de diálogo (contexto, pendientes, fallback)
+```
+
+- **`app.py`**: al arrancar levanta la API Flask en un hilo de fondo y presenta un chat al estilo Genie One (columna central, burbujas del usuario a la derecha, respuestas con tarjetas para tickets, listas y análisis de capturas, y un bloque plegable con los detalles técnicos de cada turno). Las capturas PNG/JPG se adjuntan con el botón **+** del cuadro de mensaje. La barra lateral muestra tickets de prueba y métricas de monitoreo.
+- **`api.py`**: API REST con un agente *singleton* compartido entre peticiones. Los errores no controlados se devuelven como JSON (código 500) para que la interfaz muestre un mensaje amigable.
+- **`agente.py`**: agente híbrido que mantiene una sesión por usuario y registra cada turno (timestamp, intención, confianza, clase visual, latencia, capa). Los modelos de texto e imagen se cargan **una sola vez por proceso** y se precargan en segundo plano al iniciar, para que la primera respuesta sea rápida.
+- **`chatbot_reglas.py`** (copia en `app/`): apunta al formulario productivo de Google Forms del Área.
+
+### Endpoints de la API
+
+| Método | Ruta | Descripción |
+| --- | --- | --- |
+| GET | `/api/health` | Estado del servicio y versión |
+| GET | `/api/metricas` | Métricas de uso (turnos, latencia, sesiones) |
+| POST | `/api/chat` | Mensaje de texto. JSON: `{"mensaje": str, "session_id": str opcional}` |
+| POST | `/api/chat-imagen` | Texto + imagen. Form-data: `mensaje`, `session_id`, `imagen` |
+| GET | `/api/historial/<session_id>` | Historial de una sesión |
+
+### Modelos incluidos
+
+`app/salidas/` sí se versiona (excepción en `.gitignore`) porque la app los necesita al desplegarse. Databricks Apps limita cada archivo a 10 MB, por eso `modelo_imagenes.pt` se guarda dividido en `modelo_imagenes.pt.part0` y `.part1`; `clasificador_imagenes.py` une las partes automáticamente al cargarlo. Si reentrenas los modelos, copia los nuevos archivos a `app/salidas/` (dividiendo el `.pt` si supera 10 MB).
+
+### Ejecución local
+
+```bash
+cd app
+pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+streamlit run app.py
+```
+
+Se requiere `streamlit==1.45.1` (o posterior) para adjuntar imágenes desde el cuadro de chat; con versiones anteriores la app funciona solo con texto.
+
+### Despliegue en Databricks
+
+La app se despliega desde la carpeta de código fuente `/Workspace/Users/<usuario>/asistente-adatos`, que contiene los mismos archivos que `app/`. Después de modificar el código, sincroniza ambas carpetas y vuelve a desplegar la app desde la página de la app (**Deploy**) o con `databricks apps deploy asistente-adatos --source-code-path <ruta>`.
+
 ## Uso
 
 ### Chatbot de reglas v1
@@ -262,13 +319,14 @@ Para la v2, agrega plantillas de frases en `PLANTILLAS` de `dataset_intenciones.
 - El clasificador de intenciones generaliza de forma limitada a estructuras de frase no vistas (F1 0.497 por plantilla) y detecta mal los mensajes fuera de dominio.
 - La CNN confunde capturas oscuras o de baja calidad con mensajes de error (OOD accuracy 0.847).
 - La base de conocimiento de work items es **simulada** (los IDs 48213, 48250, 48301, 48120, 48333 y 49000-49299 son ficticios).
-- Sin autenticación de usuario; interfaz solo de consola.
+- Las sesiones y métricas de la app viven en memoria: se pierden al reiniciar la app.
+- La API Flask atiende las peticiones de forma serializada (un candado protege al agente).
 
 ## Próximas etapas
 
 - Reentrenar con mensajes y capturas reales anonimizadas; evaluar *embeddings* / LLM.
 - Integración con la API REST de Azure DevOps y confirmación del ID al enviar el formulario.
-- Despliegue en la Databricks App existente con autenticación corporativa.
+- Persistir sesiones y métricas de la app en una tabla Delta.
 
 ## Autor
 
