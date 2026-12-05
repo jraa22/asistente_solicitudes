@@ -95,7 +95,8 @@ ESTADOS = {
     "Closed": "Cerrada: atendida y validada; no requiere mas acciones.",
 }
 
-FORM_URL = "https://forms.gle/FORMULARIO-ADMIN-DATOS"   # liga ilustrativa
+FORM_URL = ("https://docs.google.com/forms/d/e/"
+            "1FAIpQLSf6A_UNRJYVN2-DJDAdpWwSeUmVfJ6mPgBNR8w0P-dj-o1qDw/viewform")   # formulario productivo
 CORREO_AREA = "administracion.datos@empresa.com"
 
 

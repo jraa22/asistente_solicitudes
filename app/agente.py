@@ -65,6 +65,35 @@ _PATRON_SOLO_ID = re.compile(r"^#?\d{4,6}$")
 
 
 # ---------------------------------------------------------------------------
+# Modelos compartidos (se cargan una sola vez por proceso)
+# ---------------------------------------------------------------------------
+_modelo_texto = None
+_modelo_imagen = None
+_modelos_lock = threading.Lock()
+
+
+def obtener_modelos():
+    """Devuelve (modelo_texto, modelo_imagen); el visual puede ser None si no carga."""
+    global _modelo_texto, _modelo_imagen
+    with _modelos_lock:
+        if _modelo_texto is None:
+            from clasificador_intenciones import ClasificadorIntenciones
+            _modelo_texto = ClasificadorIntenciones()
+        if _modelo_imagen is None:
+            try:
+                from clasificador_imagenes import ClasificadorImagenes
+                _modelo_imagen = ClasificadorImagenes()
+            except Exception as exc:  # el asistente lo reintentara al recibir una imagen
+                print(f"[WARN] No se pudo precargar el modelo visual: {exc}")
+    return _modelo_texto, _modelo_imagen
+
+
+def precargar_modelos() -> None:
+    """Carga los modelos en segundo plano para que la primera respuesta sea rapida."""
+    threading.Thread(target=obtener_modelos, daemon=True, name="precarga-modelos").start()
+
+
+# ---------------------------------------------------------------------------
 # Agente principal
 # ---------------------------------------------------------------------------
 class AgenteHibrido:
@@ -83,7 +112,8 @@ class AgenteHibrido:
         # Inicializa el asistente multimodal una vez por sesión
         if sesion.asistente is None:
             from asistente_multimodal import AsistenteMultimodal
-            sesion.asistente = AsistenteMultimodal()
+            texto, imagen = obtener_modelos()
+            sesion.asistente = AsistenteMultimodal(modelo_texto=texto, modelo_imagen=imagen)
         return sesion
 
     # -- capa reactiva ---------------------------------------------------------
@@ -119,6 +149,8 @@ class AgenteHibrido:
             tmp_path.write_bytes(imagen_bytes)
 
         # -- capa deliberativa: llama al asistente multimodal --------------
+        bot.ultimo_analisis = None   # el analisis y el borrador son por turno
+        bot.borrador = None
         try:
             if tmp_path:
                 respuesta = bot.responder(mensaje, tmp_path)
@@ -135,6 +167,16 @@ class AgenteHibrido:
         clase_img = analisis.get("clase") if analisis else None
         conf_img = float(analisis.get("probabilidad", 0)) if analisis else None
         top3_img = analisis.get("top3") if analisis else None
+
+        # -- datos estructurados para que la interfaz muestre tarjetas --------
+        texto_respuesta = respuesta
+        if analisis is not None:  # la explicacion de la imagen siempre es la ultima parte
+            texto_respuesta = respuesta.rsplit("\n", 1)[0] if (mensaje.strip() and "\n" in respuesta) else ""
+            if not mensaje.strip():
+                texto_respuesta = ""
+        tarjeta = self._tarjeta(bot, intencion, mensaje, respuesta) if mensaje.strip() else None
+        analisis_imagen = self._analisis_imagen(analisis, intencion if mensaje.strip() else None,
+                                                getattr(bot, "ultimo_id", None))
 
         latencia = round((time.perf_counter() - t0) * 1000, 1)
 
@@ -168,6 +210,55 @@ class AgenteHibrido:
             "capa": capa,
             "borrador": borrador,
             "session_id": session_id,
+            "texto": texto_respuesta,
+            "tarjeta": tarjeta,
+            "analisis_imagen": analisis_imagen,
+        }
+
+    # -- estructuras para la interfaz ---------------------------------------
+    @staticmethod
+    def _tarjeta(bot, intencion: str, mensaje: str, respuesta: str) -> Optional[dict]:
+        """Ticket o lista de tickets referidos en la respuesta (None si no aplica)."""
+        from chatbot_reglas import RE_EMAIL, WORK_ITEMS
+        wid = getattr(bot, "ultimo_id", None)
+        if (intencion in ("estatus", "comentarios", "resolucion") and wid in WORK_ITEMS
+                and f"#{wid}" in respuesta and "No encontre" not in respuesta):
+            t = WORK_ITEMS[wid]
+            datos = {k: t.get(k) for k in ("titulo", "estado", "asignado", "alta",
+                                           "actualizado", "comentarios", "resolucion")}
+            return {**datos, "tipo": "ticket", "vista": intencion, "id": wid,
+                    "tipo_solicitud": t.get("tipo")}
+        if intencion == "mis_solicitudes":
+            m = RE_EMAIL.search(mensaje.lower())
+            if m:
+                correo = m.group(0)
+                items = [{"id": i, "titulo": t["titulo"], "estado": t["estado"], "tipo": t["tipo"],
+                          "actualizado": t.get("actualizado")}
+                         for i, t in WORK_ITEMS.items() if t.get("solicitante") == correo]
+                if items:
+                    items.sort(key=lambda x: (x["actualizado"] or ""), reverse=True)
+                    return {"tipo": "lista", "correo": correo, "items": items}
+        return None
+
+    @staticmethod
+    def _analisis_imagen(analisis: Optional[dict], intencion_texto: Optional[str],
+                         ultimo_id: Optional[int]) -> Optional[dict]:
+        if not analisis:
+            return None
+        from asistente_multimodal import INTENCIONES_TAREA, MAPEO_VISUAL, UMBRAL_IMAGEN
+        clase, prob = analisis["clase"], float(analisis["probabilidad"])
+        info = MAPEO_VISUAL[clase]
+        dudosa = prob < UMBRAL_IMAGEN
+        return {
+            "clase": clase, "descripcion": info["desc"], "tipo": info["tipo"],
+            "prioridad": info["prioridad"], "pide": info["pide"], "confianza": round(prob, 3),
+            "dudosa": dudosa,
+            "alternativas": [{"clase": c, "descripcion": MAPEO_VISUAL[c]["desc"], "probabilidad": round(float(p), 3)}
+                             for c, p in analisis["top3"][:2]],
+            "advertencia": (not dudosa and intencion_texto in INTENCIONES_TAREA
+                            and intencion_texto not in info["compatibles"]),
+            "intencion_texto": intencion_texto,
+            "solicitud_relacionada": None if dudosa else ultimo_id,
         }
 
     def metricas(self) -> dict:

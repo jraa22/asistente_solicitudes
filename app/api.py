@@ -26,6 +26,13 @@ app = Flask(__name__)
 _lock = threading.Lock()  # serializa el acceso al agente por seguridad
 
 
+@app.errorhandler(Exception)
+def _error_interno(exc):
+    """Devuelve errores como JSON (la interfaz muestra un mensaje amigable)."""
+    app.logger.exception("Error no controlado en la API")
+    return jsonify({"error": "Error interno al procesar la solicitud", "detalle": str(exc)}), 500
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -95,6 +102,8 @@ def iniciar_flask(port: int = 5001) -> None:
             name="flask-api",
         )
         _flask_thread.start()
+        from agente import precargar_modelos
+        precargar_modelos()   # carga los modelos en segundo plano al arrancar
 
 
 if __name__ == "__main__":
